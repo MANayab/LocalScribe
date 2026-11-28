@@ -1,0 +1,27 @@
+[package]
+name = "db"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+localscribe-core = { path = "../localscribe-core" }
+# Only justified features:
+# - "bundled": embed SQLite, no system dependency
+# - "modern_sqlite": enables SQLITE_DBCONFIG_ENABLE_FKEY etc.
+# - "extra_check": extra runtime checks (debug aid)
+# - "vtab": virtual table support (not used but standard)
+# REMOVED: preupdate_hook, functions, session (not justified for v1)
+rusqlite = { version = "0.31", features = ["bundled", "modern_sqlite", "extra_check", "vtab"] }
+anyhow = "1.0"
+dirs = "5.0"
+serde = { version = "1.0", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.0", features = ["v4", "serde"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+pretty_assertions = "1.4"
+tempfile = "3.0"  # For on-disk WAL test only
+
+[features]
+default = []

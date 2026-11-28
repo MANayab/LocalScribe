@@ -1,0 +1,11 @@
+[package]
+name = "model-manager"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+localscribe-core = { path = "../localscribe-core" }
+
+[features]
+default = []
+networking = []

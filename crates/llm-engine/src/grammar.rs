@@ -1,0 +1,1 @@
+//! GBNF grammar compilation placeholder.

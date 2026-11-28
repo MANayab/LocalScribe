@@ -1,0 +1,1 @@
+//! Tauri events module placeholder.

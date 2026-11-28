@@ -1,0 +1,1 @@
+//! LLM model loader placeholder.

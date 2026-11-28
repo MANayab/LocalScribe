@@ -1,0 +1,16 @@
+[package]
+name = "localscribe-desktop"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2.0", features = [] }
+
+[dependencies]
+tauri = { version = "2.0", features = [] }
+localscribe-core = { path = "../../crates/localscribe-core" }
+tauri-bridge = { path = "../../crates/tauri-bridge" }
+
+[features]
+default = []
+networking = ["tauri-bridge/networking"]
