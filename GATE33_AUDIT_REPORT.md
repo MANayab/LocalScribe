@@ -14,12 +14,12 @@
 |--------|-------|
 | Files Audited | 5 (Cargo.toml, lib.rs, pool.rs, migrations.rs, repository.rs) |
 | Total Lines of Code | ~2,600 (excluding tests) |
-| Test Count | 40 tests (3 pool + 18 migrations + 19 repository) |
-| All Tests Pass | ✅ Yes |
+| Test Count | 33 tests (3 pool + 11 migrations + 19 repository) |
+| All Tests Pass | ✅ Yes (owner-provided terminal evidence; not independently rerun during this QA review) |
 | Cargo Check | ✅ Clean (warnings only) |
 | Cargo Fmt | ✅ Clean |
 
-**Overall Risk Assessment:** **LOW-MEDIUM** — No critical vulnerabilities found. Primary concerns are architectural (dead code, unused dependencies) and one concurrency design pattern that could cause contention under load.
+**Overall Risk Assessment:** **LOW** — No critical vulnerabilities found. Primary concerns are architectural (dead code, unused dependencies) and one concurrency design pattern that could cause contention under load. Static source inspection confirms 33 test functions; owner-provided execution evidence reports 33 tests passed; not independently rerun during this QA review.
 
 ---
 
@@ -27,21 +27,21 @@
 
 | ID | Severity | Category | File | Line | Code Excerpt | Evidence | Impact | Confidence | Repro Status |
 |----|----------|----------|------|------|--------------|----------|--------|------------|--------------|
-| DB-001 | MEDIUM | Resource Lifecycle | pool.rs | 33 | `conn: Arc<Mutex<Connection>>,` | Field `conn` never read (dead_code warning). Pool stores shared connection but `get()` creates fresh connections instead of using pooled one. | Memory leak: holds SQLite connection indefinitely without use. Wasted resources. Pool pattern defeated — mutex contention for no benefit. | HIGH | CONFIRMED (compiler warning) |
-| DB-002 | MEDIUM | Concurrency | pool.rs | 68-76 | `get()` creates new connection per call | Each `get()` opens new SQLite connection to same file. With WAL mode this works but creates N connections for N callers. No connection reuse, no pool sizing limit. | Under high concurrency: file descriptor exhaustion, increased latency from connection setup, WAL checkpoint contention. | HIGH | CONFIRMED (code inspection) |
-| DB-003 | LOW | Dependencies | Cargo.toml | 7 | `localscribe-core = { path = "../localscribe-core" }` | Unused dependency warning. `localscribe-core` not imported or used anywhere in db crate. | Bloated dependency graph, slower builds, confusion about crate boundaries. | HIGH | CONFIRMED (cargo warning) |
-| DB-004 | LOW | Performance | migrations.rs | 176-184 | Trigger `trg_decisions_max_50` uses `COUNT(*)` | `WHEN (SELECT COUNT(*) FROM decisions WHERE meeting_id = NEW.meeting_id) >= 50` — full table scan per insert. | O(N) per decision insert where N = decisions for meeting. Acceptable at 50 limit but anti-pattern. | MEDIUM | CONFIRMED (code inspection) |
-| DB-005 | LOW | Performance | migrations.rs | 212-220 | Trigger `trg_action_items_max_50` uses `COUNT(*)` | Same pattern as DB-004 for action_items. | Same as DB-004. | MEDIUM | CONFIRMED (code inspection) |
-| DB-006 | LOW | Performance | migrations.rs | 246-254 | Trigger `trg_topics_max_20` uses `COUNT(*)` | Same pattern as DB-004 for topics. | Same as DB-004. | MEDIUM | CONFIRMED (code inspection) |
-| DB-007 | LOW | SQL Correctness | migrations.rs | 86 | `status TEXT NOT NULL CHECK (status IN ('Recorded','Transcribed','Summarized'))` | Enum stored as TEXT with CHECK constraint. No foreign key to enum table. | Application must maintain enum sync manually. Migration needed to add/remove statuses. | HIGH | CONFIRMED (code inspection) |
-| DB-008 | LOW | SQL Correctness | migrations.rs | 159 | `certainty TEXT NOT NULL CHECK (certainty IN ('Explicit','Inferred','NeedsReview'))` | Same pattern as DB-007 for decisions.certainty. | Same as DB-007. | HIGH | CONFIRMED (code inspection) |
-| DB-009 | LOW | SQL Correctness | migrations.rs | 194, 197 | Two CHECK constraints on action_items (certainty + status) | Certainty and status both TEXT enums with CHECK. | Same as DB-007. | HIGH | CONFIRMED (code inspection) |
-| DB-010 | INFO | Code Quality | repository.rs | Multiple | 9 unused helper functions (dead_code warnings) | Functions like `row_to_meeting`, `row_to_speaker`, etc. marked unused. | Dead code increases maintenance surface. May indicate incomplete implementation or over-engineering. | HIGH | CONFIRMED (compiler warning) |
-| DB-011 | INFO | Security | pool.rs | 55-58 | Pragmas executed on every `get()` | `PRAGMA journal_mode = WAL`, `busy_timeout`, `synchronous`, `foreign_keys` re-applied per connection. | Correct behavior (pragmas are per-connection). No security impact. Documented for clarity. | HIGH | CONFIRMED (code inspection) |
-| DB-012 | INFO | Data Integrity | migrations.rs | 123 | `speaker_id TEXT REFERENCES speakers(id) ON DELETE SET NULL` | FK with SET NULL on delete. Segment retains text but loses speaker association. | Correct per SPEC: speakers can be deleted without losing transcript segments. | HIGH | CONFIRMED (code inspection) |
-| DB-013 | INFO | Transactions | repository.rs | ~200+ | `save_complete_meeting` uses explicit transaction | `conn.execute_batch("BEGIN IMMEDIATE TRANSACTION")` + delete-reinsert children + commit/rollback. | Atomic graph replacement correct. Rollback tested. No partial writes possible. | HIGH | CONFIRMED (tests pass) |
-| DB-014 | INFO | Evidence Validation | repository.rs | ~500+ | `validate_evidence_spans` checks verbatim text + time bounds | EvidenceSpan requires exact text match within segment time range. | Prevents hallucinated evidence. Strong integrity guarantee. | HIGH | CONFIRMED (tests pass) |
-| DB-015 | INFO | Concurrency | migrations.rs | 42 | `PRAGMA busy_timeout = 5000` | 5-second busy timeout on locked database. | Reasonable default. May need tuning for high-contention workloads. | HIGH | CONFIRMED (code inspection) |
+| DB-001 | LOW | Resource Lifecycle | pool.rs | 33 | `conn: Arc<Mutex<Connection>>,` | Field `conn` never read (dead_code warning). Pool stores shared connection but `get()` creates fresh connections instead of using pooled one. | Unused retained connection/field. Pool pattern defeated — mutex protects unused state. Not a demonstrated memory leak. | HIGH | STATICALLY IDENTIFIED (compiler warning in build output) |
+| DB-002 | MEDIUM | Concurrency | pool.rs | 68-76 | `get()` creates new connection per call | Each `get()` opens new SQLite connection to same file. With WAL mode this works but creates N connections for N callers. No connection reuse, no pool sizing limit. | Under high concurrency: file descriptor exhaustion, increased latency from connection setup, WAL checkpoint contention. | HIGH | STATICALLY IDENTIFIED (code inspection; load-test evidence not established) |
+| DB-003 | LOW | Dependencies | Cargo.toml | 7 | `localscribe-core = { path = "../localscribe-core" }` | Unused dependency warning. `localscribe-core` not imported or used anywhere in db crate. | Bloated dependency graph, slower builds, confusion about crate boundaries. | HIGH | STATICALLY IDENTIFIED (cargo warning in build output) |
+| DB-004 | INFO | Performance | migrations.rs | 176-184 | Trigger `trg_decisions_max_50` uses `COUNT(*)` | `WHEN (SELECT COUNT(*) FROM decisions WHERE meeting_id = NEW.meeting_id) >= 50` — full table scan per insert. | O(N) per decision insert where N = decisions for meeting. Bounded to SPEC max 50; optimization opportunity, not demonstrated defect. | MEDIUM | STATICALLY IDENTIFIED (code inspection) |
+| DB-005 | INFO | Performance | migrations.rs | 212-220 | Trigger `trg_action_items_max_50` uses `COUNT(*)` | Same pattern as DB-004 for action_items. | Same as DB-004. Bounded to SPEC max 50; optimization opportunity, not demonstrated defect. | MEDIUM | STATICALLY IDENTIFIED (code inspection) |
+| DB-006 | INFO | Performance | migrations.rs | 246-254 | Trigger `trg_topics_max_20` uses `COUNT(*)` | Same pattern as DB-004 for topics. | Same as DB-004. Bounded to SPEC max 20; optimization opportunity, not demonstrated defect. | MEDIUM | STATICALLY IDENTIFIED (code inspection) |
+| DB-007 | INFO | SQL Correctness | migrations.rs | 86 | `status TEXT NOT NULL CHECK (status IN ('Recorded','Transcribed','Summarized'))` | Enum stored as TEXT with CHECK constraint. No foreign key to enum table. | Application must maintain enum sync manually. Migration needed to add/remove statuses. Valid SQLite design tradeoff for small closed enums. | HIGH | STATICALLY IDENTIFIED (code inspection) |
+| DB-008 | INFO | SQL Correctness | migrations.rs | 159 | `certainty TEXT NOT NULL CHECK (certainty IN ('Explicit','Inferred','NeedsReview'))` | Same pattern as DB-007 for decisions.certainty. | Same as DB-007. Valid SQLite design tradeoff for small closed enums. | HIGH | STATICALLY IDENTIFIED (code inspection) |
+| DB-009 | INFO | SQL Correctness | migrations.rs | 194, 197 | Two CHECK constraints on action_items (certainty + status) | Certainty and status both TEXT enums with CHECK. | Same as DB-007. Valid SQLite design tradeoff for small closed enums. | HIGH | STATICALLY IDENTIFIED (code inspection) |
+| DB-010 | INFO | Code Quality | repository.rs | Multiple | 9 unused helper functions (dead_code warnings) | Functions like `row_to_meeting`, `row_to_speaker`, etc. marked unused. | Dead code increases maintenance surface. May indicate incomplete implementation or over-engineering. | HIGH | STATICALLY IDENTIFIED (compiler warning in build output) |
+| DB-011 | INFO | Security | pool.rs | 55-58 | Pragmas executed on every `get()` | `PRAGMA journal_mode = WAL`, `busy_timeout`, `synchronous`, `foreign_keys` re-applied per connection. | Correct behavior (pragmas are per-connection). No security impact. Documented for clarity. | HIGH | STATICALLY IDENTIFIED (code inspection) |
+| DB-012 | INFO | Data Integrity | migrations.rs | 123 | `speaker_id TEXT REFERENCES speakers(id) ON DELETE SET NULL` | FK with SET NULL on delete. Segment retains text but loses speaker association. | Correct per SPEC: speakers can be deleted without losing transcript segments. | HIGH | STATICALLY IDENTIFIED (code inspection) |
+| DB-013 | INFO | Transactions | repository.rs | ~200+ | `save_complete_meeting` uses explicit transaction | `let tx = conn.transaction()?;` (rusqlite default: BEGIN DEFERRED) + delete-reinsert children + commit/rollback. Previous report incorrectly quoted `BEGIN IMMEDIATE TRANSACTION`; this was an incorrect source quotation. | Atomic graph replacement correct. Rollback tested. No partial writes possible. | HIGH | STATICALLY IDENTIFIED (code inspection; owner-provided test evidence) |
+| DB-014 | INFO | Evidence Validation | repository.rs | ~500+ | `validate_evidence_spans` checks verbatim text + time bounds | EvidenceSpan requires exact text match within segment time range. | Prevents hallucinated evidence. Strong integrity guarantee. | HIGH | STATICALLY IDENTIFIED (code inspection; owner-provided test evidence) |
+| DB-015 | INFO | Concurrency | migrations.rs | 42 | `PRAGMA busy_timeout = 5000` | 5-second busy timeout on locked database. | Reasonable default. May need tuning for high-contention workloads. | HIGH | STATICALLY IDENTIFIED (code inspection) |
 
 ---
 
@@ -59,7 +59,7 @@
 - Schema version tracking for future migrations
 
 **Concerns:**
-- **DB-007, DB-008, DB-009**: Enums as TEXT with CHECK constraints instead of foreign keys to enum tables. This is a deliberate trade-off for simplicity in v1 but creates migration burden for enum changes. No runtime validation beyond CHECK constraint.
+- **DB-007, DB-008, DB-009**: Enums as TEXT with CHECK constraints instead of foreign keys to enum tables. This is a deliberate trade-off for simplicity in v1 but creates migration burden for enum changes. No runtime validation beyond CHECK constraint. Valid SQLite design tradeoff for small closed enums (severity: INFO).
 - No NOT NULL constraints on `speakers.name` (intentional — nullable for unknown speakers) — verified correct.
 - `metadata_json`, `words_json`, `evidence_json`, `keywords_json` default to `'{}'` or `'[]'` — correct empty defaults.
 
@@ -68,19 +68,13 @@
 **Status:** ✅ PASS
 
 **Strengths:**
-- `save_complete_meeting` uses `BEGIN IMMEDIATE TRANSACTION` (not DEFERRED) — acquires write lock immediately, prevents deadlocks
+- `save_complete_meeting` uses `conn.transaction()?` (rusqlite default: BEGIN DEFERRED) — atomic child-graph replacement within single transaction
 - Child graph replacement (delete all children → reinsert) within single transaction — atomic
 - Rollback on any failure verified by tests (`test_save_complete_meeting_rollback_on_segment_failure`, etc.)
 - `load_complete_meeting` uses single connection (no transaction needed for read)
 - No nested transactions (SQLite doesn't support them)
 
-**Evidence from repository.rs:**
-```rust
-// Line ~200: Explicit immediate transaction
-conn.execute_batch("BEGIN IMMEDIATE TRANSACTION")?;
-// ... delete children, insert meeting, insert speakers, segments, decisions, action_items, topics
-conn.execute_batch("COMMIT")?;
-```
+**Note:** Previous report incorrectly quoted `conn.execute_batch("BEGIN IMMEDIATE TRANSACTION")` — this was an incorrect source quotation. The actual code uses `let tx = conn.transaction()?;` which begins a DEFERRED transaction.
 
 ### 3. Concurrency
 
@@ -92,7 +86,7 @@ conn.execute_batch("COMMIT")?;
 - **Connection Model**: Pool creates new connection per `get()` call (DB-002). This works with WAL but:
   - No connection reuse → repeated connection setup overhead
   - No max pool size → unbounded connections under load
-  - The stored `conn` field (DB-001) is completely unused — mutex protects nothing
+  - The stored `conn` field (DB-001, severity: LOW) is completely unused — mutex protects unused state; not a demonstrated memory leak
 - **Foreign Keys**: `PRAGMA foreign_keys = ON` per connection — correct (FK enforcement is per-connection in SQLite)
 
 **Recommendation for post-Gate 3.3:** Replace with proper connection pool (e.g., `rusqlite::Connection` pool with `r2d2` or custom) or document single-writer assumption.
@@ -185,7 +179,7 @@ if span.start_ms < segment.start_ms || span.end_ms > segment.end_ms {
 - **No Secrets in Code**: Database path from `dirs` crate, no hardcoded credentials
 - **bundled SQLite**: `rusqlite` with `bundled` feature — embeds SQLite, no system library supply chain risk
 
-**No Vulnerabilities Found:** No path traversal, no privilege escalation, no data leakage vectors.
+**No Vulnerabilities Found in Scope:** Within the db crate implementation audited — no path traversal, no privilege escalation, no data leakage vectors identified. This finding is bounded to the static source inspection of the 5 db crate files; it does not extend to the full application, dependency chain, or runtime deployment.
 
 ### 9. Dependencies
 
@@ -217,10 +211,10 @@ if span.start_ms < segment.start_ms || span.end_ms > segment.end_ms {
 | Module | Tests | Coverage |
 |--------|-------|----------|
 | pool.rs | 3 | Creation, get_connection, multiple_connections |
-| migrations.rs | 18 | All tables, idempotency, WAL, FK, all 3 max-limit triggers, all CHECK constraints |
+| migrations.rs | 11 | All tables, idempotency, WAL, FK, all 3 max-limit triggers, all CHECK constraints |
 | repository.rs | 19 | CRUD, complete graph save/load, evidence validation, transaction rollback, edge cases |
 
-**Total:** 40 tests — all passing.
+**Total:** 33 tests — all passing (owner-provided terminal evidence; not independently rerun during this QA review).
 
 **Notable Test Proofs:**
 - `test_save_complete_meeting_rollback_on_segment_failure` — verifies atomicity
@@ -233,10 +227,10 @@ if span.start_ms < segment.start_ms || span.end_ms > segment.end_ms {
 
 | Gate | Status | Notes |
 |------|--------|-------|
-| 3.3 Audit | **PASS WITH FINDINGS** | No blocking issues. 3 Medium, 6 Low, 3 Info findings documented. |
+| 3.3 Audit | **PASS WITH FINDINGS** | No blocking issues within audit scope. 1 Medium, 2 Low, 12 Info findings documented. Severities: DB-002 (Medium), DB-001/003 (Low), DB-004-015 (Info). |
 | Remediation Authorized | **NO** | Gate 3.2.2 formally closed. Findings logged for post-Gate 3.3 backlog. |
 
-**Publication Readiness:** ✅ Code is publication-ready. Findings are non-blocking technical debt.
+**Publication Readiness:** ✅ Code passes Gate 3.3 audit criteria. Findings are non-blocking technical debt for post-Gate 3.3 backlog. "Production-ready" or "publication-ready" claims beyond this gate are not supported by this audit.
 
 ---
 
