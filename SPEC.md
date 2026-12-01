@@ -22,10 +22,10 @@ pub struct MeetingId(pub Uuid);
 pub struct SpeakerId(pub Uuid);
 
 pub struct EvidenceSpan {
-    pub segment_id: Uuid,
+    pub segment_index: u32,    // zero-based index into MeetingRecord.segments
     pub start_ms: u64,
     pub end_ms: u64,
-    pub text: String,          // verbatim slice from transcript
+    pub text: String,          // verbatim slice from the indexed transcript segment
     pub confidence: f32,       // 0.0–1.0
 }
 
@@ -125,7 +125,7 @@ pub struct ExtractionOutput {
 - `decisions.len() ≤ 50`
 - `action_items.len() ≤ 50`
 - `topics.len() ≤ 20`
-- Every `EvidenceSpan.text` must be a **verbatim substring** of the corresponding `TranscriptSegment.text` (case-sensitive, exact match).
+- Every `EvidenceSpan.segment_index` must resolve to an element of the supplied `segments` slice. Its `text` must be a **verbatim substring** of that indexed `TranscriptSegment.text` (case-sensitive, exact match), and its time range must remain within that segment.
 
 ### 2.4 Config — **removed from core**
 `AppConfig`, `AudioConfig`, `VadConfig`, `LlmConfig`, `DatabaseConfig`, `UIPreferences`, `Theme`, `AccentColor`, `FontSize`, `PathConfig`, `PrivacyConfig`, `ModelConfig` → **do not exist in `localscribe-core`**. They live in the Tauri layer only.
@@ -146,14 +146,35 @@ pub fn validate_evidence(
 
 #[derive(Debug, thiserror::Error)]
 pub enum EvidenceError {
-    #[error("span {span_id} references missing segment {segment_id}")]
-    MissingSegment { span_id: Uuid, segment_id: Uuid },
-    #[error("span {span_id} text not found verbatim in segment {segment_id}")]
-    TextMismatch { span_id: Uuid, segment_id: Uuid },
-    #[error("span {span_id} time range [{start_ms}, {end_ms}) outside segment [{seg_start}, {seg_end})")]
-    TimeRangeMismatch { span_id: Uuid, segment_id: Uuid, start_ms: u64, end_ms: u64, seg_start: u64, seg_end: u64 },
+    #[error("evidence span at index {evidence_index} references missing transcript segment index {segment_index}")]
+    MissingSegment { evidence_index: usize, segment_index: u32 },
+    #[error("evidence span at index {evidence_index} text not found verbatim in transcript segment index {segment_index}")]
+    TextMismatch { evidence_index: usize, segment_index: u32 },
+    #[error("evidence span at index {evidence_index} time range [{start_ms}, {end_ms}) outside transcript segment index {segment_index} range [{seg_start}, {seg_end})")]
+    TimeRangeMismatch {
+        evidence_index: usize,
+        segment_index: u32,
+        start_ms: u64,
+        end_ms: u64,
+        seg_start: u64,
+        seg_end: u64,
+    },
 }
 ```
+
+
+### 3.1 D3 — Evidence segment reference (MVP decision)
+
+**Decision:** For the MVP, evidence references use a zero-based `u32` array index (`EvidenceSpan.segment_index`) into the owning meeting's ordered `MeetingRecord.segments` vector. This records the provisionally owner-approved array-index model and supersedes the UUID-based `EvidenceSpan.segment_id` in the earlier frozen contract.
+
+- `TranscriptSegment.id` remains a UUID identifying the segment record itself; it is not the reference used by an `EvidenceSpan` in the MVP.
+- A `segment_index` is meaningful only within the exact ordered transcript snapshot for its meeting. It is not a globally unique or durable segment identifier and must not be interpreted outside that snapshot.
+- The MVP transcript sequence is append-only once evidence can refer to it. New segments may be appended at the end. Existing segments must not be inserted before, deleted, reordered, split, merged, replaced, or compacted in place. Segment text and timing must not be edited in place after evidence has been generated.
+- If transcript correction or restructuring is required, create a replacement transcript snapshot and regenerate/revalidate all dependent evidence against that snapshot before publishing it. Never attempt to preserve old indices across a replacement.
+- Validation must resolve the index with a bounds-checked lookup. An out-of-range index is an error; code must not fall back to UUID matching or guess a replacement segment.
+- Any future feature requiring transcript editing, stable references across revisions, or arbitrary segment mutation must introduce a versioned stable-identity/migration design before those operations are enabled. This MVP decision does not pre-approve such behavior.
+
+**Compatibility and migration:** This changes the serialized evidence field from `segment_id` (UUID) to `segment_index` (zero-based integer) and is therefore a breaking contract change for previously serialized evidence. No implicit or best-effort conversion is allowed. A future migration may convert an old UUID reference only when the exact source transcript snapshot is available and contains exactly one matching segment; otherwise the evidence must be rejected or marked for manual review. The implementation remediation must update Rust types, constructors, validation errors, tests, generated JSON Schema/TypeScript artifacts, and any IPC DTOs together. This specification amendment alone does not claim that implementation or migration is complete.
 
 ## 4. Dependency Manifest (Cargo.toml — `localscribe-core`)
 ```toml
@@ -187,7 +208,7 @@ All tests live in `crates/localscribe-core/tests/integration_tests.rs` (or `src/
 | 11 | `test_evidence_span_verbatim_match_ok` | Exact substring passes |
 | 12 | `test_evidence_span_verbatim_match_fail_case` | Case mismatch fails |
 | 13 | `test_evidence_span_verbatim_match_fail_extra_word` | Extra word fails |
-| 14 | `test_evidence_span_missing_segment` | Missing segment_id fails |
+| 14 | `test_evidence_span_missing_segment` | Out-of-range segment_index fails |
 | 15 | `test_evidence_span_time_range_mismatch` | Span outside segment fails |
 | 16 | `test_no_unauthorized_types_in_core` | `ExtractionRequest`, `ExtractionSegment`, `ExtractionSpeaker`, `TranscriptionResult`, `AppConfig`, `AudioConfig`, `VadConfig`, `LlmConfig`, `DatabaseConfig`, `UIPreferences`, `Theme`, `AccentColor`, `FontSize`, `PathConfig`, `PrivacyConfig`, `ModelConfig` do not compile |
 | 17 | `test_no_forbidden_deps_in_cargo_toml` | `tempfile`, `sqlx`, `sled`, `rusqlite`, `tauri`, `whisper-rs`, `llama-cpp-2`, `tokio`, `reqwest`, `surf`, `isahc` absent |
