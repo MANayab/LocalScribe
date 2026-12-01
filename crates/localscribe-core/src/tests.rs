@@ -633,12 +633,12 @@ mod tests {
             for entry in fs::read_dir(directory).expect("failed to read core source directory") {
                 let path = entry.expect("failed to read core source entry").path();
                 if path.is_dir() {
-                    if path.file_name().is_some_and(|name| name == "tests") {
+                    if path.file_name().and_then(|name| name.to_str()) == Some("tests") {
                         continue;
                     }
                     collect_production_sources(&path, files);
-                } else if path.extension().is_some_and(|extension| extension == "rs")
-                    && path.file_name().is_some_and(|name| name != "tests.rs")
+                } else if path.extension().and_then(|extension| extension.to_str()) == Some("rs")
+                    && path.file_name().and_then(|name| name.to_str()) != Some("tests.rs")
                 {
                     files.push(path);
                 }
@@ -730,8 +730,8 @@ mod tests {
 
         assert!(
             violations.is_empty(),
-            "forbidden filesystem/network module references found in localscribe-core:\\n{}",
-            violations.join("\\n")
+            "forbidden filesystem/network module references found in localscribe-core:\n{}",
+            violations.join("\n")
         );
     }
 
