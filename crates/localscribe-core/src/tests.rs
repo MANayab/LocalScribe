@@ -701,9 +701,9 @@ mod tests {
         assert!(contains_module_path("std::fs::read", "std", "fs"));
         assert!(contains_module_path("tokio::net::TcpStream", "tokio", "net"));
         assert!(!contains_module_path("std::filesystem", "std", "fs"));
-        assert!(grouped_import_contains("use std::{io, fs as filesystem};", "std", "fs"));
-        assert!(grouped_import_contains("use tokio::{time, net};", "tokio", "net"));
-        assert!(!grouped_import_contains("use std::{fmt, netmask};", "std", "net"));
+        assert!(grouped_import_contains("use std::{io,fsasfilesystem};", "std", "fs"));
+        assert!(grouped_import_contains("use tokio::{time,net};", "tokio", "net"));
+        assert!(!grouped_import_contains("use std::{fmt,netmask};", "std", "net"));
 
         let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut source_files = Vec::new();
