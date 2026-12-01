@@ -14,6 +14,8 @@ use std::collections::HashMap;
 
 /// Major.Minor API version for compatibility checks
 pub const API_VERSION: &str = "1.0";
+/// API versions explicitly supported by this server.
+pub const SUPPORTED_API_VERSIONS: &[&str] = &[API_VERSION];
 
 /// Contract metadata for handshake
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -113,25 +115,24 @@ pub struct HandshakeResponse {
 pub fn negotiate_handshake(request: HandshakeRequest) -> IpcResult<HandshakeResponse> {
     let mut warnings = Vec::new();
 
-    // Check API version compatibility
+    // Negotiate only an API version explicitly supported by this server.
     let negotiated_api_version = request
         .client
         .supported_api_versions
         .iter()
-        .find(|v| crate::version::is_compatible(v))
+        .find(|version| SUPPORTED_API_VERSIONS.contains(&version.as_str()))
         .cloned()
-        .unwrap_or_else(|| API_VERSION.to_string());
-
-    if !request
-        .client
-        .supported_api_versions
-        .contains(&negotiated_api_version)
-    {
-        warnings.push(format!(
-            "Client API version not supported; negotiated {}",
-            negotiated_api_version
-        ));
-    }
+        .ok_or_else(|| {
+            ErrorResponse::new(
+                ErrorCode::ApiVersionUnsupported,
+                "No mutually supported API version",
+            )
+            .with_details(serde_json::json!({
+                "client_supported_api_versions":
+                    request.client.supported_api_versions.clone(),
+                "server_supported_api_versions": SUPPORTED_API_VERSIONS,
+            }))
+        })?;
 
     // Negotiate features
     let mut negotiated_features = Vec::new();
@@ -221,8 +222,12 @@ mod tests {
             },
         };
         let response = negotiate_handshake(request).unwrap();
-        assert!(response.negotiated_features.contains(&"recording".to_string()));
-        assert!(response.negotiated_features.contains(&"meetings".to_string()));
+        assert!(response
+            .negotiated_features
+            .contains(&"recording".to_string()));
+        assert!(response
+            .negotiated_features
+            .contains(&"meetings".to_string()));
         assert!(response.negotiated_features.contains(&"health".to_string()));
     }
 
@@ -239,7 +244,9 @@ mod tests {
         };
         let response = negotiate_handshake(request).unwrap();
         assert_eq!(response.negotiated_api_version, "1.0");
-        assert!(response.negotiated_features.contains(&"recording".to_string()));
+        assert!(response
+            .negotiated_features
+            .contains(&"recording".to_string()));
     }
 
     #[test]
@@ -249,14 +256,24 @@ mod tests {
                 client_name: "test-client".to_string(),
                 client_version: "1.0.0".to_string(),
                 supported_api_versions: vec!["1.0".to_string()],
-                requested_features: vec!["recording".to_string(), "unsupported_feature".to_string()],
+                requested_features: vec![
+                    "recording".to_string(),
+                    "unsupported_feature".to_string(),
+                ],
                 max_payload_size_bytes: None,
             },
         };
         let response = negotiate_handshake(request).unwrap();
-        assert!(response.negotiated_features.contains(&"recording".to_string()));
-        assert!(!response.negotiated_features.contains(&"unsupported_feature".to_string()));
-        assert!(response.warnings.iter().any(|w| w.contains("unsupported_feature")));
+        assert!(response
+            .negotiated_features
+            .contains(&"recording".to_string()));
+        assert!(!response
+            .negotiated_features
+            .contains(&"unsupported_feature".to_string()));
+        assert!(response
+            .warnings
+            .iter()
+            .any(|w| w.contains("unsupported_feature")));
     }
 
     #[test]
@@ -283,5 +300,85 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(result.unwrap_err().code, ErrorCode::ContractVersionMismatch);
         }
+    }
+
+    #[test]
+    fn negotiate_handshake_accepts_exact_supported_version_among_multiple() {
+        let request = HandshakeRequest {
+            client: ClientCapabilities {
+                client_name: "test-client".to_string(),
+                client_version: "1.0.0".to_string(),
+                supported_api_versions: vec!["0.9".to_string(), "1.0".to_string()],
+                requested_features: vec![],
+                max_payload_size_bytes: None,
+            },
+        };
+
+        let response = negotiate_handshake(request).unwrap();
+        assert_eq!(response.negotiated_api_version, API_VERSION);
+    }
+
+    #[test]
+    fn negotiate_handshake_rejects_unsupported_higher_version() {
+        let request = HandshakeRequest {
+            client: ClientCapabilities {
+                client_name: "test-client".to_string(),
+                client_version: "1.0.0".to_string(),
+                supported_api_versions: vec!["1.1".to_string()],
+                requested_features: vec![],
+                max_payload_size_bytes: None,
+            },
+        };
+
+        let error = negotiate_handshake(request).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ApiVersionUnsupported);
+        assert_eq!(
+            error.details.as_ref().unwrap()["client_supported_api_versions"][0],
+            "1.1"
+        );
+        assert_eq!(
+            error.details.as_ref().unwrap()["server_supported_api_versions"][0],
+            API_VERSION
+        );
+    }
+
+    #[test]
+    fn negotiate_handshake_rejects_unsupported_lower_version() {
+        let request = HandshakeRequest {
+            client: ClientCapabilities {
+                client_name: "test-client".to_string(),
+                client_version: "1.0.0".to_string(),
+                supported_api_versions: vec!["0.9".to_string()],
+                requested_features: vec![],
+                max_payload_size_bytes: None,
+            },
+        };
+
+        let error = negotiate_handshake(request).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ApiVersionUnsupported);
+        assert_eq!(
+            error.details.as_ref().unwrap()["client_supported_api_versions"][0],
+            "0.9"
+        );
+        assert_eq!(
+            error.details.as_ref().unwrap()["server_supported_api_versions"][0],
+            API_VERSION
+        );
+    }
+
+    #[test]
+    fn negotiate_handshake_rejects_empty_version_list() {
+        let request = HandshakeRequest {
+            client: ClientCapabilities {
+                client_name: "test-client".to_string(),
+                client_version: "1.0.0".to_string(),
+                supported_api_versions: vec![],
+                requested_features: vec![],
+                max_payload_size_bytes: None,
+            },
+        };
+
+        let error = negotiate_handshake(request).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ApiVersionUnsupported);
     }
 }
