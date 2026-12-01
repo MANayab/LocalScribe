@@ -537,27 +537,202 @@ mod tests {
     }
 
     // Test 17: test_no_forbidden_deps_in_cargo_toml
-    // Verified by `cargo deny check` in CI pipeline (separate from unit tests).
-    // Forbidden dependencies: tempfile, sqlx, sled, rusqlite, tauri, whisper-rs,
-    // llama-cpp-2, tokio, reqwest, surf, isahc, any async runtime.
-    // This test documents the requirement; actual enforcement is in CI.
+    // Cargo's metadata command parses the manifest and exposes every declared
+    // dependency, including renamed and target-specific dependencies.
     #[test]
     fn test_no_forbidden_deps_in_cargo_toml() {
-        // Static check: Cargo.toml declares only allowed dependencies:
-        // serde, thiserror, schemars, uuid, chrono (dev: serde_json)
-        // Any forbidden dependency would cause `cargo deny check` to fail in CI.
-        assert!(true, "Verified by cargo deny in CI pipeline");
+        use std::collections::BTreeSet;
+        use std::path::Path;
+        use std::process::Command;
+
+        let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let output = Command::new(cargo)
+            .args([
+                "metadata",
+                "--no-deps",
+                "--format-version",
+                "1",
+                "--offline",
+                "--manifest-path",
+            ])
+            .arg(&manifest_path)
+            .output()
+            .expect("failed to run cargo metadata for localscribe-core");
+
+        assert!(
+            output.status.success(),
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("cargo metadata returned invalid JSON");
+        let packages = metadata["packages"]
+            .as_array()
+            .expect("cargo metadata omitted packages");
+        let package = packages
+            .iter()
+            .find(|package| package["name"] == "localscribe-core")
+            .expect("cargo metadata omitted the localscribe-core package");
+        let dependencies = package["dependencies"]
+            .as_array()
+            .expect("cargo metadata omitted package dependencies");
+
+        // Exact allowlist from SPEC.md §1 and §4. Checking package names catches
+        // aliases as well as unexpected additions.
+        let expected: BTreeSet<(String, String)> = [
+            ("chrono", "normal"),
+            ("schemars", "normal"),
+            ("serde", "normal"),
+            ("thiserror", "normal"),
+            ("uuid", "normal"),
+            ("serde_json", "dev"),
+        ]
+        .into_iter()
+        .map(|(name, kind)| (name.to_owned(), kind.to_owned()))
+        .collect();
+
+        let mut actual = BTreeSet::new();
+        for dependency in dependencies {
+            let name = dependency["name"]
+                .as_str()
+                .expect("Cargo metadata dependency has no package name");
+            let kind = dependency["kind"].as_str().unwrap_or("normal");
+            let manifest_key = dependency["rename"].as_str().unwrap_or(name);
+
+            assert!(
+                matches!(
+                    name,
+                    "chrono" | "schemars" | "serde" | "thiserror" | "uuid" | "serde_json"
+                ) && matches!(
+                    manifest_key,
+                    "chrono" | "schemars" | "serde" | "thiserror" | "uuid" | "serde_json"
+                ),
+                "localscribe-core declares forbidden or unexpected dependency: {manifest_key} (package {name}, kind {kind})"
+            );
+            actual.insert((name.to_owned(), kind.to_owned()));
+        }
+
+        assert_eq!(
+            actual, expected,
+            "localscribe-core dependencies differ from the exact SPEC.md allowlist"
+        );
     }
 
     // Test 18: test_core_compiles_without_std_fs_net
-    // Verified by `cargo check -p localscribe-core` + `grep -r "std::fs\|std::net" crates/localscribe-core/src/`
-    // in CI pipeline. No std::fs, std::net, tokio::fs, tokio::net allowed in core.
-    // This test documents the requirement; actual enforcement is in CI.
+    // Scan production Rust source files for direct or grouped imports and
+    // fully-qualified paths to forbidden I/O modules. Test-only source files
+    // are excluded because these checks necessarily read the repository.
     #[test]
     fn test_core_compiles_without_std_fs_net() {
-        // Static check: Crate compiles and contains no std::fs/std::net usage.
-        // Verified by: cargo check passes AND grep finds no forbidden imports in CI.
-        assert!(true, "Verified by cargo check + grep in CI pipeline");
+        use std::fs;
+        use std::path::{Path, PathBuf};
+
+        fn collect_production_sources(directory: &Path, files: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(directory).expect("failed to read core source directory") {
+                let path = entry.expect("failed to read core source entry").path();
+                if path.is_dir() {
+                    if path.file_name().is_some_and(|name| name == "tests") {
+                        continue;
+                    }
+                    collect_production_sources(&path, files);
+                } else if path.extension().is_some_and(|extension| extension == "rs")
+                    && path.file_name().is_some_and(|name| name != "tests.rs")
+                {
+                    files.push(path);
+                }
+            }
+        }
+
+        fn contains_module_path(source: &str, root: &str, module: &str) -> bool {
+            let needle = format!("{root}::{module}");
+            source.match_indices(&needle).any(|(index, _)| {
+                let previous_is_identifier = source[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
+                let next_is_identifier = source[index + needle.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
+                !previous_is_identifier && !next_is_identifier
+            })
+        }
+
+        fn grouped_import_contains(source: &str, root: &str, module: &str) -> bool {
+            let needle = format!("{root}::{{");
+            for (start, _) in source.match_indices(&needle) {
+                let open = start + needle.len() - 1;
+                let mut depth = 0usize;
+                let mut close = None;
+                for (offset, character) in source[open..].char_indices() {
+                    match character {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                close = Some(open + offset);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(close) = close {
+                    let members = &source[open + 1..close];
+                    if members.split(',').any(|member| {
+                        let member = member.split("as").next().unwrap_or(member);
+                        member == module || member.starts_with(&format!("{module}::"))
+                    }) {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+
+        let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut source_files = Vec::new();
+        collect_production_sources(&source_root, &mut source_files);
+        source_files.sort();
+
+        let forbidden = [
+            ("std", "fs"),
+            ("std", "net"),
+            ("tokio", "fs"),
+            ("tokio", "net"),
+        ];
+        let mut violations = Vec::new();
+
+        for path in source_files {
+            let source = fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+            let compact: String = source
+                .chars()
+                .filter(|character| !character.is_whitespace())
+                .collect();
+
+            for (root, module) in forbidden {
+                if contains_module_path(&compact, root, module)
+                    || grouped_import_contains(&compact, root, module)
+                {
+                    violations.push(format!("{}: {root}::{module}", path.display()));
+                }
+            }
+
+            // Reject aliases of the root modules, which would otherwise evade
+            // this direct-path scan.
+            if compact.contains("stdas") || compact.contains("tokioas") {
+                violations.push(format!("{}: aliased std/tokio import", path.display()));
+            }
+        }
+
+        assert!(
+            violations.is_empty(),
+            "forbidden filesystem/network module references found in localscribe-core:\\n{}",
+            violations.join("\\n")
+        );
     }
 
     // Test 19: test_schema_generation_all_types
