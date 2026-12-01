@@ -1998,9 +1998,27 @@ name = "localscribe-desktop"
 version = "0.1.0"
 dependencies = [
  "localscribe-core",
+ "localscribe-ipc",
  "tauri",
- "tauri-bridge",
  "tauri-build",
+]
+
+[[package]]
+name = "localscribe-ipc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "localscribe-core",
+ "schemars 1.2.3",
+ "semver",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tempfile",
+ "thiserror 1.0.69",
+ "unicode-segmentation",
+ "uuid",
 ]
 
 [[package]]

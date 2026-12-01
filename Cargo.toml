@@ -6,6 +6,7 @@ members = [
     "crates/llm-engine",
     "crates/model-manager",
     "crates/db",
+    "crates/ipc",
     "crates/tauri-bridge",
     "app/src-tauri"
 ]
