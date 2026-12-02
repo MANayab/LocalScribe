@@ -651,15 +651,11 @@ mod tests {
                 let previous_is_identifier = source[..index]
                     .chars()
                     .next_back()
-                    .is_some_and(|character| {
-                        character.is_ascii_alphanumeric() || character == '_'
-                    });
+                    .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
                 let next_is_identifier = source[index + needle.len()..]
                     .chars()
                     .next()
-                    .is_some_and(|character| {
-                        character.is_ascii_alphanumeric() || character == '_'
-                    });
+                    .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
                 !previous_is_identifier && !next_is_identifier
             })
         }
@@ -699,11 +695,27 @@ mod tests {
         // Exercise the detector against direct paths, grouped imports, aliases,
         // whitespace normalization, and similarly named non-forbidden modules.
         assert!(contains_module_path("std::fs::read", "std", "fs"));
-        assert!(contains_module_path("tokio::net::TcpStream", "tokio", "net"));
+        assert!(contains_module_path(
+            "tokio::net::TcpStream",
+            "tokio",
+            "net"
+        ));
         assert!(!contains_module_path("std::filesystem", "std", "fs"));
-        assert!(grouped_import_contains("use std::{io,fsasfilesystem};", "std", "fs"));
-        assert!(grouped_import_contains("use tokio::{time,net};", "tokio", "net"));
-        assert!(!grouped_import_contains("use std::{fmt,netmask};", "std", "net"));
+        assert!(grouped_import_contains(
+            "use std::{io,fsasfilesystem};",
+            "std",
+            "fs"
+        ));
+        assert!(grouped_import_contains(
+            "use tokio::{time,net};",
+            "tokio",
+            "net"
+        ));
+        assert!(!grouped_import_contains(
+            "use std::{fmt,netmask};",
+            "std",
+            "net"
+        ));
 
         let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut source_files = Vec::new();
